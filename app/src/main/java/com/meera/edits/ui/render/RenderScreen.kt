@@ -25,6 +25,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -95,16 +96,20 @@ fun RenderScreen(onBack: () -> Unit, onDone: () -> Unit, onReview: () -> Unit, v
     val outputs by vm.outputs.collectAsStateWithLifecycle()
     val live by vm.live.collectAsStateWithLifecycle()
     val p = project
-    if (p?.stage == ProjectStage.DONE) { onDone(); return }
+    LaunchedEffect(p?.stage) { if (p?.stage == ProjectStage.DONE) onDone() }
     Scaffold(topBar = {
         TopAppBar(title = { Text(stringResource(R.string.render_title)) }, navigationIcon = { IconButton(onClick = onBack) { Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.back)) } })
     }) { padding ->
         Column(Modifier.fillMaxSize().padding(padding).padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (p == null) return@Column
-            val fraction = live?.takeIf { it.projectId == p.id }?.fraction ?: (if (p.variantCount > 0) (p.renderedCount + p.itemProgress / 1000.0) / p.variantCount else 0.0)
+            val current = live?.takeIf { it.projectId == p.id }
+            val fraction = current?.fraction ?: (if (p.variantCount > 0) p.renderedCount.toDouble() / p.variantCount else 0.0)
             LinearProgressIndicator(progress = { fraction.toFloat().coerceIn(0f, 1f) }, modifier = Modifier.fillMaxWidth())
             Text(stringResource(R.string.render_queue, p.renderedCount, p.variantCount), style = MaterialTheme.typography.titleMedium)
-            if (p.stage == ProjectStage.RENDERING && p.currentItem.isNotBlank()) Text(stringResource(R.string.render_variant, p.currentItem, p.itemProgress / 10), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (p.stage == ProjectStage.RENDERING && p.currentItem.isNotBlank()) {
+                val pct = current?.let { ((it.fraction * p.variantCount - p.renderedCount) * 100).toInt().coerceIn(0, 100) } ?: 0
+                Text(stringResource(R.string.render_variant, p.currentItem, pct), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             for (o in outputs) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     when (o.state) {

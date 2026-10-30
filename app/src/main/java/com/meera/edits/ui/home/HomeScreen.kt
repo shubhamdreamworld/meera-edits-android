@@ -90,9 +90,10 @@ class HomeViewModel @Inject constructor(
     val error = MutableStateFlow<String?>(null)
     val created = MutableStateFlow<Long?>(null)
     val thumbnails = MutableStateFlow<Map<Long, String?>>(emptyMap())
+    private val requested = HashSet<Long>()
 
     fun thumbnailFor(projectId: Long) {
-        if (thumbnails.value.containsKey(projectId)) return
+        if (thumbnails.value.containsKey(projectId) || !requested.add(projectId)) return
         viewModelScope.launch {
             val first = repo.sourcesOf(projectId).firstOrNull { it.thumbnailPath != null }
             thumbnails.value = thumbnails.value + (projectId to first?.thumbnailPath)

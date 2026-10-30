@@ -10,11 +10,26 @@ import java.nio.ByteOrder
 import javax.inject.Inject
 import javax.inject.Singleton
 
-/** Interleaved float PCM to an AAC-LC .m4a through MediaCodec + MediaMuxer, so the music can be a second sequence in the composition. */
+/**
+ * Float PCM to an AAC-LC .m4a through MediaCodec + MediaMuxer. The streaming form pulls
+ * blocks from a producer, so a thirty-minute bed is encoded without ever being held whole.
+ */
 @Singleton
 class AacEncoder @Inject constructor() {
 
+    /** Convenience for a buffer already in memory (tests, self-test). */
     fun encode(pcm: FloatArray, channels: Int, sampleRate: Int, out: File, bitrate: Int = 160_000) {
+        val frames = pcm.size / channels
+        encodeStreaming(out, channels, sampleRate, frames.toLong(), bitrate) { buffer, startFrame, count ->
+            System.arraycopy(pcm, (startFrame * channels).toInt(), buffer, 0, count * channels)
+        }
+    }
+
+    /**
+     * [fill] writes `count` interleaved frames starting at `startFrame` into the buffer
+     * (buffer.size >= count * channels).
+     */
+    fun encodeStreaming(out: File, channels: Int, sampleRate: Int, totalFrames: Long, bitrate: Int = 160_000, fill: (FloatArray, Long, Int) -> Unit) {
         if (out.exists()) out.delete()
         val format = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, sampleRate, channels).apply {
             setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
@@ -25,12 +40,12 @@ class AacEncoder @Inject constructor() {
         val muxer = MediaMuxer(out.path, MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4)
         var track = -1
         var muxerStarted = false
+        var scratch = FloatArray(0)
         try {
             codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
             codec.start()
             val info = MediaCodec.BufferInfo()
-            var frame = 0
-            val frames = pcm.size / channels
+            var frame = 0L
             var inputDone = false
             var outputDone = false
             while (!outputDone) {
@@ -40,17 +55,19 @@ class AacEncoder @Inject constructor() {
                         val buf = codec.getInputBuffer(inIndex)!!
                         buf.clear()
                         val capacityFrames = buf.capacity() / 2 / channels
-                        val n = minOf(capacityFrames, frames - frame)
+                        val n = minOf(capacityFrames.toLong(), totalFrames - frame).toInt()
                         if (n <= 0) {
-                            codec.queueInputBuffer(inIndex, 0, 0, frame.toLong() * 1_000_000 / sampleRate, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
+                            codec.queueInputBuffer(inIndex, 0, 0, frame * 1_000_000 / sampleRate, MediaCodec.BUFFER_FLAG_END_OF_STREAM)
                             inputDone = true
                         } else {
+                            if (scratch.size < n * channels) scratch = FloatArray(n * channels)
+                            fill(scratch, frame, n)
                             val sb = buf.order(ByteOrder.nativeOrder()).asShortBuffer()
-                            for (i in frame * channels until (frame + n) * channels) {
-                                val v = (pcm[i] * 32767f).coerceIn(-32768f, 32767f)
+                            for (i in 0 until n * channels) {
+                                val v = (scratch[i] * 32767f).coerceIn(-32768f, 32767f)
                                 sb.put(v.toInt().toShort())
                             }
-                            codec.queueInputBuffer(inIndex, 0, n * channels * 2, frame.toLong() * 1_000_000 / sampleRate, 0)
+                            codec.queueInputBuffer(inIndex, 0, n * channels * 2, frame * 1_000_000 / sampleRate, 0)
                             frame += n
                         }
                     }

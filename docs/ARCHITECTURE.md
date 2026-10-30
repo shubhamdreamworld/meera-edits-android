@@ -55,9 +55,11 @@ com.meera.edits
                                       user-removed ids excluded, speech snap, Beats.alignReel → bpm)
           │
    CutPlanner.withReframe (saliency offsets) ─► Variants.outputSize / fitFor
-   MusicTrackBuilder: MusicGenerator(seed, bpm) | user song (AudioDecoder) ─► Ducking.applyToPcm ─► AacEncoder → music.m4a
+   MusicTrackBuilder: MusicGenerator(seed, bpm).synth streamed through AacEncoder → bed.m4a (one item),
+                      or the user's song in place, repeated/clipped to the timeline (several items);
+                      each item carries a DuckingAudioProcessor(offset) { t -> Ducking.trackGain(blocks, t, base, fadeIn, total) }
    RenderEngine: Composition[ sequence(video+audio: clipped MediaItems + Crop/Presentation/Blur effects),
-                              sequence(audio, looping: music.m4a) ] ─► Transformer (H.264 + AAC) ─► render.mp4
+                              sequence(audio: music items, 50 ms shorter than the picture) ] ─► Transformer (H.264 + AAC) ─► render.mp4
    MediaStoreExporter.export → Movies/Meera Edits; verify (duration ≈ expected, video + audio)
           │
    all variants ─► stage DONE (notification)
@@ -101,10 +103,15 @@ and everything downstream (speech snap, ducking blocks, "has speech") stay as th
 
 - `EditedMediaItemSequence.Builder(setOf(TRACK_TYPE_AUDIO, TRACK_TYPE_VIDEO))` on the clip
   sequence makes Transformer generate silence for clips without sound, so mixing never fails.
-- The music is a second, audio-only, *looping* sequence; Transformer's AudioGraph normalises
-  each input's sample rate and channel count to the first input's format before mixing.
-  Ducking, fades and volume are baked into the music PCM before AAC encoding, so no custom
-  AudioProcessor is needed.
+- The music is a second, audio-only sequence; Transformer's AudioGraph normalises each
+  input's sample rate and channel count to the first input's format before mixing. Volume,
+  fades and the speech-ducking envelope are applied per item by `DuckingAudioProcessor`
+  (a `BaseAudioProcessor` that scales PCM16/float samples by `gainAt(offset + frames/rate)`
+  every 512 frames), so neither the bed nor a user's song is ever held whole in memory. A
+  song is repeated as consecutive clipped items (each with its own clock offset) rather than
+  a looping sequence, because a loop restart would reset the processor's frame counter.
+- Memory: analysis streams decoded audio through `AudioDecoder.streamMono16k` into a
+  `LevelMeter` and a `SpeechDetector.FeatureAccumulator`; only per-chunk features are kept.
 - Per-clip video effects: `Crop(left, right, bottom, top)` in NDC (saliency-placed), or
   `GaussianBlurWithFrameOverlaid(sigma, scaleSharp, scaleSharp)` + `Presentation` with
   `LAYOUT_SCALE_TO_FIT_WITH_CROP` for blurred bars, then `Presentation.createForWidthAndHeight`

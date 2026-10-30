@@ -62,53 +62,70 @@ object SpeechDetector {
         }
     }
 
-    /** Per-chunk features over the whole signal (16 kHz mono, -1..1). */
-    fun chunkFeatures(samples: FloatArray): List<ChunkFeatures> {
-        val hp = Biquad.highPass(300.0, SAMPLE_RATE.toDouble())
-        val lp = Biquad.lowPass(3400.0, SAMPLE_RATE.toDouble())
-        val out = ArrayList<ChunkFeatures>((samples.size / CHUNK_SAMPLES) + 1)
-        var offset = 0
-        while (offset < samples.size) {
-            val end = minOf(samples.size, offset + CHUNK_SAMPLES)
-            var sum = 0.0
-            var bandSum = 0.0
-            var crossings = 0
-            var prev = samples[offset]
-            // Spectral flatness proxy: geometric vs arithmetic mean of a coarse 8-band energy split
-            // computed from first differences would need an FFT; instead use the ratio of band energy
-            // and the autocorrelation at lag 1 (noise has low lag-1 correlation, voiced speech high).
-            var lag1 = 0.0
-            for (i in offset until end) {
-                val x = samples[i].toDouble()
+    /**
+     * Streaming chunk analysis: feed 16 kHz mono blocks of any size; 512-sample chunks are
+     * completed across block boundaries. [finish] flushes a partial last chunk.
+     */
+    class FeatureAccumulator {
+        private val hp = Biquad.highPass(300.0, SAMPLE_RATE.toDouble())
+        private val lp = Biquad.lowPass(3400.0, SAMPLE_RATE.toDouble())
+        val features = ArrayList<ChunkFeatures>()
+        private var count = 0
+        private var sum = 0.0
+        private var bandSum = 0.0
+        private var crossings = 0
+        private var lag1 = 0.0
+        private var prev = 0f
+        var totalSamples = 0L
+            private set
+
+        fun push(samples: FloatArray, length: Int = samples.size) {
+            for (i in 0 until length) {
+                val xf = samples[i]
+                val x = xf.toDouble()
                 sum += x * x
                 val band = lp.process(hp.process(x))
                 bandSum += band * band
-                if (i > offset) {
-                    if ((x >= 0) != (prev >= 0)) crossings++
+                if (count > 0) {
+                    if ((xf >= 0) != (prev >= 0)) crossings++
                     lag1 += x * prev
                 }
-                prev = samples[i]
+                prev = xf
+                count++
+                totalSamples++
+                if (count == CHUNK_SAMPLES) emit()
             }
-            val n = (end - offset).coerceAtLeast(1)
+        }
+
+        fun finish(): List<ChunkFeatures> {
+            if (count > 0) emit()
+            return features
+        }
+
+        private fun emit() {
+            val n = count.coerceAtLeast(1)
             val rms = sqrt(sum / n)
             val zcr = crossings.toDouble() / n
             val bandRatio = if (sum > 1e-12) clamp(bandSum / sum) else 0.0
             val corr = if (sum > 1e-12) clamp(lag1 / sum, -1.0, 1.0) else 0.0
             // Flatness proxy in 0..1 where 1 = noise-like: low lag-1 correlation means a flat spectrum.
-            val flatness = clamp(1 - abs(corr))
-            out += ChunkFeatures(rms, zcr, bandRatio, flatness)
-            offset = end
+            features += ChunkFeatures(rms, zcr, bandRatio, clamp(1 - abs(corr)))
+            count = 0; sum = 0.0; bandSum = 0.0; crossings = 0; lag1 = 0.0
         }
-        return out
     }
+
+    /** Per-chunk features over a whole signal (16 kHz mono, -1..1). */
+    fun chunkFeatures(samples: FloatArray): List<ChunkFeatures> = FeatureAccumulator().also { it.push(samples) }.finish()
+
+    fun probabilities(samples: FloatArray): DoubleArray = probabilitiesFromFeatures(chunkFeatures(samples))
 
     /**
      * Speech probability per chunk. Energy is judged relative to the clip's own noise floor
-     * (20th percentile), speech sits in the voice band with a moderate zero-crossing rate and
-     * a harmonic (non-flat) spectrum. A pure tone, wind roar or silence score low.
+     * (20th percentile), speech sits in the voice band with a moderate zero-crossing rate, a
+     * harmonic but not pure spectrum, and a syllabic level modulation. A pure tone, wind roar
+     * or silence score low.
      */
-    fun probabilities(samples: FloatArray): DoubleArray {
-        val features = chunkFeatures(samples)
+    fun probabilitiesFromFeatures(features: List<ChunkFeatures>): DoubleArray {
         if (features.isEmpty()) return DoubleArray(0)
         val levelOf = DoubleArray(features.size) { 20 * kotlin.math.log10(features[it].rms + 1e-6) }
         val sortedLevels = levelOf.sorted()

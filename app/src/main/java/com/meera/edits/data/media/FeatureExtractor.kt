@@ -9,6 +9,7 @@ import com.meera.edits.domain.analysis.FrameStats
 import com.meera.edits.domain.analysis.GrayFrame
 import com.meera.edits.domain.model.SourceFeatures
 import com.meera.edits.domain.model.SourceVideo
+import com.meera.edits.domain.model.TimeRange
 import com.meera.edits.domain.speech.SpeechDetector
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.ensureActive
@@ -22,8 +23,8 @@ import kotlin.math.log10
 /**
  * features.js extractSourceFeatures on Android: frames every 0.5-2 s through
  * MediaMetadataRetriever (nearest keyframe, scaled to about 160 px, like the Windows app's
- * keyframe-only pass), audio through MediaExtractor + MediaCodec to 16 kHz mono PCM for
- * loudness per half second and the speech heuristic.
+ * keyframe-only pass), audio streamed through MediaExtractor + MediaCodec as 16 kHz mono for
+ * loudness per half second and the speech heuristic. Nothing is held whole.
  */
 @Singleton
 class FeatureExtractor @Inject constructor(@ApplicationContext private val context: Context, private val audio: AudioDecoder) {
@@ -35,7 +36,39 @@ class FeatureExtractor @Inject constructor(@ApplicationContext private val conte
         else -> 0.5
     }
 
-    suspend fun extract(video: SourceVideo, shortForm: Boolean, thumbnailOut: File?, onProgress: (Double) -> Unit = {}): SourceFeatures {
+    /** RMS and peak in dBFS per window (features.js measureAudio), fed in blocks. */
+    class LevelMeter(private val sampleRate: Int, windowSeconds: Double) {
+        private val n = maxOf(1, (sampleRate * windowSeconds).toInt())
+        val times = ArrayList<Double>()
+        val rms = ArrayList<Double>()
+        val peak = ArrayList<Double>()
+        private var count = 0
+        private var sum = 0.0
+        private var p = 0.0
+        private var windows = 0L
+
+        fun push(pcm: FloatArray) {
+            for (v in pcm) {
+                sum += v.toDouble() * v
+                val a = kotlin.math.abs(v.toDouble())
+                if (a > p) p = a
+                if (++count == n) emit()
+            }
+        }
+
+        fun finish() { if (count > 0) emit() }
+
+        private fun emit() {
+            val r = kotlin.math.sqrt(sum / count)
+            times += Math.round(windows * n.toDouble() / sampleRate * 1000) / 1000.0
+            rms += if (r > 1e-6) round2(20 * log10(r)) else -120.0
+            peak += if (p > 1e-6) round2(20 * log10(p)) else -120.0
+            windows++
+            count = 0; sum = 0.0; p = 0.0
+        }
+    }
+
+    suspend fun extract(video: SourceVideo, shortForm: Boolean, onProgress: (Double) -> Unit = {}): SourceFeatures {
         val uri = Uri.parse(video.uri)
         val fps = sampleFps(video.duration, shortForm)
         val step = 1 / fps
@@ -53,7 +86,6 @@ class FeatureExtractor @Inject constructor(@ApplicationContext private val conte
         try {
             mmr.setDataSource(context, uri)
             var previous: GrayFrame? = null
-            var thumbnailSaved = false
             var index = 0
             while (index < count) {
                 coroutineContext.ensureActive()
@@ -61,6 +93,7 @@ class FeatureExtractor @Inject constructor(@ApplicationContext private val conte
                 val bitmap = frameAt(mmr, t, video)
                 if (bitmap != null) {
                     val gray = toGray(bitmap)
+                    bitmap.recycle()
                     val stats = FrameStats.stats(gray)
                     times += Math.round(t * 1000) / 1000.0
                     brightness += round2(stats.brightness)
@@ -68,22 +101,12 @@ class FeatureExtractor @Inject constructor(@ApplicationContext private val conte
                     sharpness += round2(stats.sharpness)
                     motion += if (previous != null) round2(FrameStats.delta(previous, gray)) else 0.0
                     hashes += FrameStats.aHash(gray)
-                    val ce = FrameStats.columnEnergy(gray, previous)
-                    val re = FrameStats.rowEnergy(gray, previous)
-                    columns = accumulate(columns, ce)
-                    rows = accumulate(rows, re)
-                    if (!thumbnailSaved && thumbnailOut != null && t >= minOf(1.0, video.duration / 3)) {
-                        saveThumbnail(bitmap, thumbnailOut)
-                        thumbnailSaved = true
-                    }
+                    columns = accumulate(columns, FrameStats.columnEnergy(gray, previous))
+                    rows = accumulate(rows, FrameStats.rowEnergy(gray, previous))
                     previous = gray
-                    bitmap.recycle()
                 }
                 index++
                 onProgress(0.7 * index / count)
-            }
-            if (!thumbnailSaved && thumbnailOut != null) {
-                frameAt(mmr, minOf(0.5, video.duration / 2), video)?.let { saveThumbnail(it, thumbnailOut); it.recycle() }
             }
         } finally {
             runCatching { mmr.release() }
@@ -92,15 +115,26 @@ class FeatureExtractor @Inject constructor(@ApplicationContext private val conte
         var audioTimes = emptyList<Double>()
         var rms = emptyList<Double>()
         var peak = emptyList<Double>()
-        var speech = emptyList<com.meera.edits.domain.model.TimeRange>()
+        var speech = emptyList<TimeRange>()
         if (video.hasAudio) {
-            val pcm = runCatching { audio.decodeMono16k(uri) { onProgress(0.7 + 0.25 * it) } }.getOrNull()
-            if (pcm != null && pcm.isNotEmpty()) {
-                val levels = levelsPerWindow(pcm, SpeechDetector.SAMPLE_RATE, 0.5)
-                audioTimes = levels.first
-                rms = levels.second
-                peak = levels.third
-                speech = SpeechDetector.detect(pcm)
+            val meter = LevelMeter(SpeechDetector.SAMPLE_RATE, 0.5)
+            val acc = SpeechDetector.FeatureAccumulator()
+            val ok = runCatching {
+                audio.streamMono16k(uri, { onProgress(0.7 + 0.25 * it) }) { block ->
+                    meter.push(block)
+                    acc.push(block)
+                }
+            }.getOrDefault(false)
+            if (ok) {
+                meter.finish()
+                audioTimes = meter.times
+                rms = meter.rms
+                peak = meter.peak
+                val features = acc.finish()
+                speech = SpeechDetector.rangesFromProbabilities(
+                    SpeechDetector.probabilitiesFromFeatures(features),
+                    duration = acc.totalSamples.toDouble() / SpeechDetector.SAMPLE_RATE,
+                )
             }
         }
         onProgress(1.0)
@@ -152,14 +186,7 @@ class FeatureExtractor @Inject constructor(@ApplicationContext private val conte
         return GrayFrame(w, h, pixels)
     }
 
-    private fun saveThumbnail(bitmap: Bitmap, out: File) {
-        runCatching {
-            // A thumbnail at roughly 480 px wide is read back from the same keyframe later by the UI only when missing.
-            FileOutputStream(out).use { bitmap.compress(Bitmap.CompressFormat.JPEG, 80, it) }
-        }
-    }
-
-    /** Larger thumbnail for the review cards, taken once per source. */
+    /** A thumbnail for the review cards, about [width] px wide, at [seconds]. */
     fun thumbnail(uri: Uri, seconds: Double, out: File, width: Int = 480): Boolean {
         val mmr = MediaMetadataRetriever()
         return try {
@@ -187,30 +214,5 @@ class FeatureExtractor @Inject constructor(@ApplicationContext private val conte
 
     companion object {
         fun round2(v: Double) = Math.round(v * 100) / 100.0
-
-        /** RMS and peak in dBFS per window of [windowSeconds] (features.js measureAudio). */
-        fun levelsPerWindow(pcm: FloatArray, sampleRate: Int, windowSeconds: Double): Triple<List<Double>, List<Double>, List<Double>> {
-            val n = maxOf(1, (sampleRate * windowSeconds).toInt())
-            val times = ArrayList<Double>()
-            val rms = ArrayList<Double>()
-            val peak = ArrayList<Double>()
-            var offset = 0
-            while (offset < pcm.size) {
-                val end = minOf(pcm.size, offset + n)
-                var sum = 0.0
-                var p = 0.0
-                for (i in offset until end) {
-                    val v = pcm[i].toDouble()
-                    sum += v * v
-                    if (kotlin.math.abs(v) > p) p = kotlin.math.abs(v)
-                }
-                val r = kotlin.math.sqrt(sum / (end - offset))
-                times += Math.round(offset.toDouble() / sampleRate * 1000) / 1000.0
-                rms += if (r > 1e-6) round2(20 * log10(r)) else -120.0
-                peak += if (p > 1e-6) round2(20 * log10(p)) else -120.0
-                offset = end
-            }
-            return Triple(times, rms, peak)
-        }
     }
 }

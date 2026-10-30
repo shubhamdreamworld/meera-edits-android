@@ -47,7 +47,7 @@ class RenderEngine @Inject constructor(@ApplicationContext private val context: 
         val clips: List<Clip>,
         val output: Variants.OutputSize,
         val fitMode: FitMode,
-        val music: File?,
+        val music: MusicTrackBuilder.Track?,
         val outFile: File,
     )
 
@@ -88,9 +88,24 @@ class RenderEngine @Inject constructor(@ApplicationContext private val context: 
         val main = EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO, C.TRACK_TYPE_VIDEO)).addItems(items).build()
         val sequences = ArrayList<EditedMediaItemSequence>()
         sequences += main
-        if (plan.music != null && plan.music.exists()) {
-            val music = EditedMediaItem.Builder(MediaItem.fromUri(Uri.fromFile(plan.music))).build()
-            sequences += EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO)).addItem(music).setIsLooping(true).build()
+        val music = plan.music
+        if (music != null && music.items.isNotEmpty()) {
+            val items = music.items.map { item ->
+                val mediaItem = MediaItem.Builder()
+                    .setUri(item.uri)
+                    .setClippingConfiguration(
+                        MediaItem.ClippingConfiguration.Builder()
+                            .setStartPositionMs((item.startSeconds * 1000).toLong())
+                            .setEndPositionMs((item.endSeconds * 1000).toLong())
+                            .build(),
+                    )
+                    .build()
+                EditedMediaItem.Builder(mediaItem)
+                    .setRemoveVideo(true)
+                    .setEffects(Effects(listOf(DuckingAudioProcessor(item.offsetSeconds) { t -> music.gainAt(t) }), emptyList()))
+                    .build()
+            }
+            sequences += EditedMediaItemSequence.Builder(setOf(C.TRACK_TYPE_AUDIO)).addItems(items).build()
         }
         return Composition.Builder(sequences).build()
     }

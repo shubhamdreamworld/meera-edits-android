@@ -1,11 +1,11 @@
 package com.meera.edits.domain.music
 
 import kotlin.math.PI
-import kotlin.math.abs
 import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.pow
 import kotlin.math.sin
+import kotlin.math.tanh
 import kotlin.random.Random
 
 /**
@@ -13,7 +13,8 @@ import kotlin.random.Random
  * by detuned sine/triangle pads with soft envelopes, a sparse arpeggio of sine plucks, a
  * light Schroeder reverb, and, when a tempo is asked for (a Reel), the same soft 90 Hz thud
  * and noise tick on every beat as the Windows bed (render.js ambientSourceExpression), so the
- * cuts have something to land on. Deterministic from a seed.
+ * cuts have something to land on. Deterministic from a seed, and streamed: [fill] renders
+ * successive blocks, so a long bed never has to be held in memory.
  */
 class MusicGenerator(private val seed: Long, val sampleRate: Int = 48_000) {
 
@@ -75,132 +76,120 @@ class MusicGenerator(private val seed: Long, val sampleRate: Int = 48_000) {
             intArrayOf(3, 0, 4, 0),
         )
 
+        /** Fixed master gain that lands the bed near -18 dBFS RMS, followed by a soft limiter. */
+        private const val MASTER_GAIN = 1.8
+
         fun midiToHz(midi: Double): Double = 440.0 * 2.0.pow((midi - 69) / 12)
     }
 
-    /**
-     * Render [durationSeconds] of stereo bed at about -18 dBFS RMS before the mix gain. [bpm]
-     * = 0 gives the beatless drone (slow 0.07 Hz breathing like the Windows bed); otherwise the
-     * arpeggio and pulses sit on the tempo grid.
-     */
-    fun render(durationSeconds: Double, bpm: Double = 0.0): Result {
-        val rnd = Random(seed)
-        val scaleName = SCALES.keys.elementAt(rnd.nextInt(SCALES.size))
-        val scale = SCALES.getValue(scaleName)
-        val rootMidi = 48 + rnd.nextInt(12) // C3..B3
-        val progression = PROGRESSIONS[rnd.nextInt(PROGRESSIONS.size)]
-        val keyName = "${KEY_NAMES[rootMidi % 12]} $scaleName"
-        val frames = maxOf(1, (durationSeconds * sampleRate).toInt())
-        val out = FloatArray(frames * 2)
+    /** One continuous performance; call [fill] repeatedly for consecutive blocks. */
+    inner class Synth(bpm: Double) {
+        private val rnd = Random(seed)
+        private val scaleName = SCALES.keys.elementAt(rnd.nextInt(SCALES.size))
+        private val scale = SCALES.getValue(scaleName)
+        private val rootMidi = 48 + rnd.nextInt(12) // C3..B3
+        private val progression = PROGRESSIONS[rnd.nextInt(PROGRESSIONS.size)]
+        val key: String = "${KEY_NAMES[rootMidi % 12]} $scaleName"
+        val bpm: Double = if (bpm in 40.0..200.0) bpm else 0.0
+        private val beatSeconds = if (this.bpm > 0) 60 / this.bpm else 0.75
+        private val chordSeconds = beatSeconds * 4 * 2
+        private val padLevel = 0.11
+        private val arpLevel = 0.07
+        private val detune = 1.0 + rnd.nextDouble(0.0015, 0.0035)
+        private val breathHz = 0.07
+        private val lfoPhase = rnd.nextDouble(0.0, 2 * PI)
+        private val arpPattern = IntArray(8) { rnd.nextInt(5) }
+        private val arpGate = BooleanArray(8).also { gate -> val density = if (this.bpm > 0) 0.75 else 0.35; for (i in gate.indices) gate[i] = rnd.nextDouble() < density }
+        private val reverbL = Reverb(sampleRate, rnd.nextInt(0, 23))
+        private val reverbR = Reverb(sampleRate, rnd.nextInt(23, 47))
+        private val noise = Random(seed xor 0x5bd1e995)
+        private val phases = DoubleArray(8)
+        private var lastChordIndex = -1
+        private var chordTones = DoubleArray(0)
+        private var chordStartSec = 0.0
+        private var frame = 0L
 
-        val effectiveBpm = if (bpm in 40.0..200.0) bpm else 0.0
-        val beatSeconds = if (effectiveBpm > 0) 60 / effectiveBpm else 0.75
-        val barSeconds = beatSeconds * 4
-        val chordSeconds = barSeconds * 2
-
-        fun degreeMidi(degree: Int, octave: Int = 0): Double {
+        private fun degreeMidi(degree: Int, octave: Int = 0): Double {
             val size = scale.size
             val oct = floor(degree.toDouble() / size).toInt() + octave
             val step = ((degree % size) + size) % size
             return (rootMidi + scale[step] + 12 * oct).toDouble()
         }
 
-        // Pad voices per chord: root, third, fifth (scale degrees 0, 2, 4 from the chord root) plus the root an octave up.
-        val padLevel = 0.11
-        val arpLevel = 0.07
-        val detune = 1.0 + rnd.nextDouble(0.0015, 0.0035)
-        val breathHz = 0.07
-        val lfoPhase = rnd.nextDouble(0.0, 2 * PI)
+        /** Renders [frames] stereo frames into [out] starting at index 0. */
+        fun fill(out: FloatArray, frames: Int) {
+            for (i in 0 until frames) {
+                val t = frame.toDouble() / sampleRate
+                val chordIndex = (t / chordSeconds).toInt() % progression.size
+                if (chordIndex != lastChordIndex) {
+                    lastChordIndex = chordIndex
+                    chordStartSec = floor(t / chordSeconds) * chordSeconds
+                    val root = progression[chordIndex]
+                    chordTones = doubleArrayOf(
+                        midiToHz(degreeMidi(root)), midiToHz(degreeMidi(root + 2)), midiToHz(degreeMidi(root + 4)), midiToHz(degreeMidi(root, 1)),
+                    )
+                }
+                val sinceChord = t - chordStartSec
+                val attack = minOf(1.0, sinceChord / 1.5)
+                val release = minOf(1.0, (chordSeconds - sinceChord) / 1.5)
+                val env = minOf(attack, maxOf(0.25, release))
+                val breath = 0.72 + 0.28 * sin(2 * PI * breathHz * t + lfoPhase)
 
-        // Arpeggio pattern (which chord tone on which eighth), chosen once per piece.
-        val arpPattern = IntArray(8) { rnd.nextInt(5) }
-        val arpDensity = if (effectiveBpm > 0) 0.75 else 0.35
-        val arpGate = BooleanArray(8) { rnd.nextDouble() < arpDensity }
+                var padL = 0.0
+                var padR = 0.0
+                for ((v, hz) in chordTones.withIndex()) {
+                    val w = 2 * PI * hz / sampleRate
+                    phases[v] += w
+                    phases[v + 4] += w * detune
+                    if (phases[v] > 2 * PI) phases[v] -= 2 * PI
+                    if (phases[v + 4] > 2 * PI) phases[v + 4] -= 2 * PI
+                    val a = sin(phases[v])
+                    val tri = 2 / PI * kotlin.math.asin(sin(phases[v + 4]))
+                    val level = padLevel * (1.0 - v * 0.18)
+                    padL += (a * 0.7 + tri * 0.3) * level
+                    padR += (a * 0.3 + tri * 0.7) * level
+                }
+                padL *= env * breath
+                padR *= env * breath
 
-        val reverbL = Reverb(sampleRate, rnd.nextInt(0, 23))
-        val reverbR = Reverb(sampleRate, rnd.nextInt(23, 47))
-        val dry = DoubleArray(2)
+                val eighth = beatSeconds / 2
+                val slot = floor(t / eighth).toInt()
+                val within = t - slot * eighth
+                var arp = 0.0
+                if (arpGate[slot % 8] && chordTones.isNotEmpty()) {
+                    val tone = chordTones[arpPattern[slot % 8] % chordTones.size] * 2
+                    arp = sin(2 * PI * tone * within) * exp(-within / 0.6) * arpLevel * minOf(1.0, within / 0.004)
+                }
 
-        val phases = DoubleArray(8)
-        var lastChordIndex = -1
-        var chordTones = DoubleArray(0)
-        var chordStartSec = 0.0
-        val noise = Random(seed xor 0x5bd1e995)
+                var pulse = 0.0
+                if (bpm > 0) {
+                    val inBeat = t % beatSeconds
+                    val kick = (sin(2 * PI * 90 * t) * 0.5 + sin(2 * PI * 180 * t) * 0.18) * exp(-14 * inBeat)
+                    val tick = (noise.nextDouble() - 0.5) * 0.25 * exp(-45 * inBeat)
+                    pulse = (kick + tick) * 0.35
+                }
 
-        for (i in 0 until frames) {
-            val t = i.toDouble() / sampleRate
-            val chordIndex = (t / chordSeconds).toInt() % progression.size
-            if (chordIndex != lastChordIndex) {
-                lastChordIndex = chordIndex
-                chordStartSec = floor(t / chordSeconds) * chordSeconds
-                val root = progression[chordIndex]
-                chordTones = doubleArrayOf(
-                    midiToHz(degreeMidi(root)),
-                    midiToHz(degreeMidi(root + 2)),
-                    midiToHz(degreeMidi(root + 4)),
-                    midiToHz(degreeMidi(root, 1)),
-                )
+                val dryL = padL + arp * 0.9 + pulse
+                val dryR = padR + arp * 1.1 + pulse
+                val wetL = reverbL.process(dryL * 0.5)
+                val wetR = reverbR.process(dryR * 0.5)
+                out[i * 2] = limit((dryL + wetL * 0.35) * MASTER_GAIN)
+                out[i * 2 + 1] = limit((dryR + wetR * 0.35) * MASTER_GAIN)
+                frame++
             }
-            val sinceChord = t - chordStartSec
-            // Pad envelope: 1.5 s attack, held, 1.5 s release into the next chord, overlapping softly.
-            val attack = minOf(1.0, sinceChord / 1.5)
-            val release = minOf(1.0, (chordSeconds - sinceChord) / 1.5)
-            val env = minOf(attack, maxOf(0.25, release))
-            val breath = 0.72 + 0.28 * sin(2 * PI * breathHz * t + lfoPhase)
-
-            var padL = 0.0
-            var padR = 0.0
-            for ((v, hz) in chordTones.withIndex()) {
-                val w = 2 * PI * hz / sampleRate
-                phases[v] += w
-                phases[v + 4] += w * detune
-                val a = sin(phases[v])
-                // Triangle-ish partner for a little warmth.
-                val tri = 2 / PI * kotlin.math.asin(sin(phases[v + 4]))
-                val level = padLevel * (1.0 - v * 0.18)
-                padL += (a * 0.7 + tri * 0.3) * level
-                padR += (a * 0.3 + tri * 0.7) * level
-            }
-            padL *= env * breath
-            padR *= env * breath
-
-            // Arpeggio: a pluck on eighth notes; sine with a 0.6 s exponential decay.
-            val eighth = beatSeconds / 2
-            val slot = floor(t / eighth).toInt()
-            val slotStart = slot * eighth
-            val within = t - slotStart
-            var arp = 0.0
-            if (arpGate[slot % 8] && chordTones.isNotEmpty()) {
-                val tone = chordTones[arpPattern[slot % 8] % chordTones.size] * 2
-                arp = sin(2 * PI * tone * within) * exp(-within / 0.6) * arpLevel * minOf(1.0, within / 0.004)
-            }
-
-            // Beat pulses, only when a tempo was asked for.
-            var pulse = 0.0
-            if (effectiveBpm > 0) {
-                val inBeat = t % beatSeconds
-                val kick = (sin(2 * PI * 90 * t) * 0.5 + sin(2 * PI * 180 * t) * 0.18) * exp(-14 * inBeat)
-                val tick = (noise.nextDouble() - 0.5) * 0.25 * exp(-45 * inBeat)
-                pulse = (kick + tick) * 0.35
-            }
-
-            dry[0] = padL + arp * 0.9 + pulse
-            dry[1] = padR + arp * 1.1 + pulse
-            val wetL = reverbL.process(dry[0] * 0.5)
-            val wetR = reverbR.process(dry[1] * 0.5)
-            out[i * 2] = (dry[0] + wetL * 0.35).toFloat()
-            out[i * 2 + 1] = (dry[1] + wetR * 0.35).toFloat()
         }
 
-        // Normalise to -18 dBFS RMS and keep peaks under 0.95.
-        var sum = 0.0
-        var peak = 0f
-        for (v in out) { sum += v * v; if (abs(v) > peak) peak = abs(v) }
-        val rms = kotlin.math.sqrt(sum / out.size)
-        val targetRms = 10.0.pow(-18.0 / 20)
-        var gain = if (rms > 1e-9) targetRms / rms else 1.0
-        if (peak * gain > 0.95) gain = 0.95 / peak
-        for (i in out.indices) out[i] = (out[i] * gain).toFloat()
-        return Result(out, 2, sampleRate, effectiveBpm, keyName)
+        private fun limit(x: Double): Float = (0.95 * tanh(x / 0.95)).toFloat()
+    }
+
+    fun synth(bpm: Double = 0.0): Synth = Synth(bpm)
+
+    /** Render [durationSeconds] of stereo bed in one buffer (tests and the self-test). */
+    fun render(durationSeconds: Double, bpm: Double = 0.0): Result {
+        val frames = maxOf(1, (durationSeconds * sampleRate).toInt())
+        val out = FloatArray(frames * 2)
+        val s = synth(bpm)
+        s.fill(out, frames)
+        return Result(out, 2, sampleRate, s.bpm, s.key)
     }
 }

@@ -43,6 +43,7 @@ private storage and its Room database; backups and device transfer are excluded.
 | `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_DATA_SYNC`, `FOREGROUND_SERVICE_MEDIA_PROCESSING` | Analysis and rendering run in a foreground service with a progress notification so the screen can be off (`mediaProcessing` type on Android 15+, `dataSync` before). |
 | `POST_NOTIFICATIONS` | The progress notification with its Cancel action, and "your videos are ready". |
 | `WAKE_LOCK` | Keeps the CPU awake while a render runs with the screen off. |
+| `RECEIVE_BOOT_COMPLETED` | Merged in by WorkManager so the resume job survives a reboot and an interrupted project carries on. |
 
 There is **no storage permission**. Clips come in through the system document picker
 (`OpenDocumentTree` for a folder, `OpenMultipleDocuments` for files) with persistable read
@@ -95,8 +96,8 @@ Release signing reads `keystore.properties` (git-ignored) for `keystore/release.
 
 ## Testing on a phone
 
-Nothing in this repository has run on a device yet; the engine was verified with 50 JUnit
-tests and the build. On the phone, start with **Home → ⋮ → Self-test**: it generates a music
+Nothing in this repository has run on a device yet; the engine was verified with 56 JUnit
+tests and the build (`lintDebug` reports 0 errors). On the phone, start with **Home → ⋮ → Self-test**: it generates a music
 bed, encodes it to AAC with MediaCodec, renders a test video with Media3, renders two clipped
 items into a 9:16 frame mixed with the music, renders the blurred-bars path, and verifies
 each file with MediaMetadataRetriever. Then try a folder of 4-10 short clips with every output

@@ -49,9 +49,9 @@ import com.meera.edits.domain.model.Clip
 import com.meera.edits.domain.model.FitMode
 import com.meera.edits.domain.model.Orientation
 import com.meera.edits.domain.model.TimeRange
-import com.meera.edits.domain.music.Ducking
 import com.meera.edits.domain.music.MusicGenerator
 import com.meera.edits.domain.render.Variants
+import com.meera.edits.engine.MusicTrackBuilder
 import com.meera.edits.engine.RenderEngine
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -106,13 +106,17 @@ class SelfTestViewModel @Inject constructor(
         val t0 = System.currentTimeMillis()
         val gen = MusicGenerator(42L).render(10.0, bpm = 96.0)
         line("1. Generated 10 s bed in ${gen.key} at 96 BPM (${System.currentTimeMillis() - t0} ms)")
-        val blocks = listOf(TimeRange(3.0, 5.0))
-        Ducking.applyToPcm(gen.pcm, 2, gen.sampleRate, blocks, 0.16, 0.25, 10.0)
         val music = File(dir, "music.m4a")
         encoder.encode(gen.pcm, 2, gen.sampleRate, music)
         val mv = exporter.verifyFile(music)
         line("   AAC: ${music.length()} bytes, duration ${mv?.durationMs} ms, audio=${mv?.hasAudio}")
         check(mv != null && mv.hasAudio && mv.durationMs in 9_000..11_000) { "AAC music track did not verify" }
+        // The same gain curve the render applies through DuckingAudioProcessor: ducked 3-5 s.
+        val track = MusicTrackBuilder.Track(
+            items = listOf(MusicTrackBuilder.MusicItem(Uri.fromFile(music), 0.0, 4.45, 0.0)),
+            blocks = listOf(TimeRange(3.0, 5.0)), baseVolume = 0.16, fadeIn = 0.25, totalSeconds = 4.5, bpm = 96.0, description = "test", tempFile = music,
+        )
+        line("   gain at 1 s = %.3f, at 4 s (ducked) = %.3f".format(track.gainAt(1.0), track.gainAt(4.0)))
 
         // 2. A 6 s test video from a drawn image (Media3 image input).
         val png = File(dir, "pattern.png")
@@ -138,7 +142,7 @@ class SelfTestViewModel @Inject constructor(
         val clip2 = clip.copy(id = "t2", start = 3.0, duration = 2.5)
         val out = File(dir, "reel.mp4")
         val t2 = System.currentTimeMillis()
-        val plan = RenderEngine.Plan(listOf(clip, clip2), Variants.OutputSize(540, 960), FitMode.FILL, music, out)
+        val plan = RenderEngine.Plan(listOf(clip, clip2), Variants.OutputSize(540, 960), FitMode.FILL, track, out)
         var lastPct = -1
         render.render(plan) { p -> val pct = (p * 100).toInt(); if (pct / 25 != lastPct / 25) { lastPct = pct; line("   render ${pct}%") } }
         val rv = exporter.verifyFile(out)

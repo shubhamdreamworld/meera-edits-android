@@ -95,10 +95,8 @@ class PipelineRunner @Inject constructor(
                 val picked = runCatching { metadata.describe(uri) }.getOrNull()
                 val video = repo.metadata(source) ?: metadata.read(source.sourceIndex, uri, source.name, source.sizeBytes, picked?.lastModified ?: 0L).also { repo.saveMetadata(source, it, null) }
                 val thumb = features.thumbnailFile(project.id, source.sourceIndex, "src")
-                val feats = extractor.extract(video, shortForm = false, thumbnailOut = null) { p ->
-                    val pct = (p * 1000).toInt()
+                val feats = extractor.extract(video, shortForm = false) { p ->
                     _progress.value = Progress(project.id, ProjectStage.ANALYSING, "Analysing clips", "${done + 1} of $total · ${source.name}", (done + p) / maxOf(1, total))
-                    if (pct % 100 == 0) runCatching { kotlinx.coroutines.runBlocking { repo.setProgress(project.id, source.name, pct) } }
                 }
                 features.save(project.id, source.sourceIndex, feats)
                 extractor.thumbnail(uri, minOf(1.0, video.duration / 3), thumb)
@@ -174,12 +172,12 @@ class PipelineRunner @Inject constructor(
                 if (clipsRaw.isEmpty()) throw IllegalStateException("no clips for $title")
                 val clips = clipsRaw.map { CutPlanner.withReframe(it, featuresOf(it.sourceIndex), kind, filmOrientation) }
                 val size = Variants.outputSize(kind, filmOrientation)
-                val musicFile = music.build(brief, clips, bpm, brief.seed + kind.ordinal, File(dir, "music-${Variants.fileSuffix(kind)}.m4a"))?.file
+                val track = music.build(brief, clips, bpm, brief.seed + kind.ordinal, File(dir, "music-${Variants.fileSuffix(kind)}.m4a"))
                 val outFile = File(dir, "render-${Variants.fileSuffix(kind)}.mp4")
-                render.render(RenderEngine.Plan(clips, size, if (kind == VariantKind.FILM) brief.fitMode else brief.fitMode, musicFile, outFile)) { p ->
+                render.render(RenderEngine.Plan(clips, size, brief.fitMode, track, outFile)) { p ->
                     _progress.value = Progress(project.id, ProjectStage.RENDERING, "Rendering $title", "${done + 1} of $total · ${(p * 100).toInt()}%", (done + p) / maxOf(1, total))
-                    runCatching { kotlinx.coroutines.runBlocking { repo.setProgress(project.id, title, (p * 1000).toInt()) } }
                 }
+                val musicFile = track?.tempFile
                 val displayName = exportName(project.name, kind)
                 val uri = exporter.export(outFile, displayName)
                 val verified = exporter.verify(uri)

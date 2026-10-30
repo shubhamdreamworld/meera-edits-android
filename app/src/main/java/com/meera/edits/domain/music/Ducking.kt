@@ -102,6 +102,15 @@ object Ducking {
     fun gainAt(blocks: List<TimeRange>, t: Double, baseVolume: Double, settings: Settings = Settings()): Double =
         baseVolume * (1 - (1 - settings.floor) * envelope(blocks, t, settings))
 
+    /** Complete music gain at [t]: base volume, ducking, fade-in and the 2 s fade-out. */
+    fun trackGain(blocks: List<TimeRange>, t: Double, baseVolume: Double, fadeInSeconds: Double, totalSeconds: Double, settings: Settings = Settings(), fadeOutSeconds: Double = 2.0): Double {
+        var gain = gainAt(blocks, t, baseVolume, settings)
+        if (fadeInSeconds > 0 && t < fadeInSeconds) gain *= clamp(t / fadeInSeconds)
+        val fadeStart = maxOf(0.0, totalSeconds - fadeOutSeconds)
+        if (fadeOutSeconds > 0 && t > fadeStart) gain *= clamp((totalSeconds - t) / fadeOutSeconds)
+        return gain
+    }
+
     /**
      * Apply ducking, fade-in and a 2 s fade-out to interleaved stereo PCM in place. Gain is
      * recomputed every 512 frames (about 10.7 ms at 48 kHz), the step the Windows graph pins
@@ -120,15 +129,11 @@ object Ducking {
     ) {
         val frames = pcm.size / channels
         val step = 512
-        val fadeStart = maxOf(0.0, totalSeconds - fadeOutSeconds)
         var frame = 0
         while (frame < frames) {
             val end = minOf(frames, frame + step)
             val t = frame.toDouble() / sampleRate
-            var gain = gainAt(blocks, t, baseVolume, settings)
-            if (fadeInSeconds > 0 && t < fadeInSeconds) gain *= t / fadeInSeconds
-            if (fadeOutSeconds > 0 && t > fadeStart) gain *= clamp((totalSeconds - t) / fadeOutSeconds)
-            val g = gain.toFloat()
+            val g = trackGain(blocks, t, baseVolume, fadeInSeconds, totalSeconds, settings, fadeOutSeconds).toFloat()
             for (i in frame * channels until end * channels) pcm[i] *= g
             frame = end
         }

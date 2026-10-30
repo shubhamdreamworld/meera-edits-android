@@ -13,36 +13,62 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.coroutineContext
 
-/** Decodes the first audio track of a Uri to float PCM through MediaCodec; mono 16 kHz for analysis, stereo at any rate for music. */
+/**
+ * Decodes the first audio track of a Uri through MediaCodec and streams float PCM to a sink,
+ * so an hour-long clip never has to sit in memory. [streamMono16k] adds downmix + resampling
+ * to the 16 kHz mono the analysis wants.
+ */
 @Singleton
 class AudioDecoder @Inject constructor(@ApplicationContext private val context: Context) {
 
-    data class Decoded(val pcm: FloatArray, val channels: Int, val sampleRate: Int)
+    /** Downmix to mono and resample to [outRate] with linear interpolation, keeping phase across calls. */
+    class Mono16kResampler(private val inputRate: Int, private val channels: Int, private val outRate: Int = 16_000) {
+        private val ratio = inputRate.toDouble() / outRate
+        private var carry = 0f
+        private var hasCarry = false
+        private var pos = 0.0 // position in input mono samples; sample -1 is the carry
 
-    suspend fun decodeMono16k(uri: Uri, onProgress: (Double) -> Unit = {}): FloatArray {
-        val d = decode(uri, onProgress) ?: return FloatArray(0)
-        val mono = downmix(d.pcm, d.channels)
-        return resample(mono, d.sampleRate, 16_000)
-    }
-
-    /** Stereo float PCM at [targetRate], for a user-supplied song. */
-    suspend fun decodeStereo(uri: Uri, targetRate: Int, maxSeconds: Double, onProgress: (Double) -> Unit = {}): FloatArray? {
-        val d = decode(uri, onProgress, maxSeconds) ?: return null
-        val left: FloatArray
-        val right: FloatArray
-        if (d.channels == 1) { left = d.pcm; right = d.pcm } else {
-            val frames = d.pcm.size / d.channels
-            left = FloatArray(frames) { d.pcm[it * d.channels] }
-            right = FloatArray(frames) { d.pcm[it * d.channels + 1] }
+        fun push(pcm: FloatArray, frames: Int): FloatArray {
+            if (frames <= 0) return FloatArray(0)
+            val mono = FloatArray(frames)
+            for (i in 0 until frames) {
+                var s = 0f
+                for (c in 0 until channels) s += pcm[i * channels + c]
+                mono[i] = s / channels
+            }
+            if (inputRate == outRate) return mono
+            val out = ArrayList<Float>((frames / ratio).toInt() + 2)
+            // Output sample k sits at input position pos_k; we have samples -1 (carry) .. frames-1.
+            while (pos <= frames - 1 + 1e-9) {
+                val i0 = Math.floor(pos).toInt()
+                val frac = (pos - i0).toFloat()
+                val a = if (i0 < 0) (if (hasCarry) carry else mono[0]) else mono[minOf(i0, frames - 1)]
+                val b = mono[minOf(i0 + 1, frames - 1)]
+                out += a * (1 - frac) + b * frac
+                pos += ratio
+            }
+            pos -= frames
+            carry = mono[frames - 1]
+            hasCarry = true
+            return out.toFloatArray()
         }
-        val l = resample(left, d.sampleRate, targetRate)
-        val r = resample(right, d.sampleRate, targetRate)
-        val out = FloatArray(l.size * 2)
-        for (i in l.indices) { out[i * 2] = l[i]; out[i * 2 + 1] = r[i] }
-        return out
     }
 
-    suspend fun decode(uri: Uri, onProgress: (Double) -> Unit, maxSeconds: Double = Double.POSITIVE_INFINITY): Decoded? {
+    suspend fun streamMono16k(uri: Uri, onProgress: (Double) -> Unit = {}, sink: (FloatArray) -> Unit): Boolean {
+        var resampler: Mono16kResampler? = null
+        return decode(uri, onProgress) { pcm, channels, sampleRate ->
+            val r = resampler?.takeIf { true } ?: Mono16kResampler(sampleRate, channels).also { resampler = it }
+            val mono = r.push(pcm, pcm.size / channels)
+            if (mono.isNotEmpty()) sink(mono)
+        }
+    }
+
+    /**
+     * Streams decoded PCM as interleaved floats. Returns false when the Uri has no audio track or
+     * cannot be decoded. The sink is called on the calling thread with (pcm, channels, sampleRate);
+     * channels and sampleRate may change once at the start if the codec reports a new format.
+     */
+    suspend fun decode(uri: Uri, onProgress: (Double) -> Unit, maxSeconds: Double = Double.POSITIVE_INFINITY, sink: (FloatArray, Int, Int) -> Unit): Boolean {
         val extractor = MediaExtractor()
         var codec: MediaCodec? = null
         try {
@@ -53,9 +79,9 @@ class AudioDecoder @Inject constructor(@ApplicationContext private val context: 
                 val f = extractor.getTrackFormat(i)
                 if (f.getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true) { track = i; format = f; break }
             }
-            if (track < 0 || format == null) return null
+            if (track < 0 || format == null) return false
             extractor.selectTrack(track)
-            val mime = format.getString(MediaFormat.KEY_MIME) ?: return null
+            val mime = format.getString(MediaFormat.KEY_MIME) ?: return false
             val durationUs = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) else 0L
             codec = MediaCodec.createDecoderByType(mime)
             codec.configure(format, null, null, 0)
@@ -63,13 +89,12 @@ class AudioDecoder @Inject constructor(@ApplicationContext private val context: 
             var channels = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
             var sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
             var pcmEncoding = if (format.containsKey(MediaFormat.KEY_PCM_ENCODING)) format.getInteger(MediaFormat.KEY_PCM_ENCODING) else android.media.AudioFormat.ENCODING_PCM_16BIT
-            val chunks = ArrayList<FloatArray>()
             var totalFrames = 0L
             val info = MediaCodec.BufferInfo()
             var inputDone = false
             var outputDone = false
-            val maxFrames = if (maxSeconds.isFinite()) (maxSeconds * sampleRate).toLong() else Long.MAX_VALUE
             var lastProgress = 0.0
+            var idleRounds = 0
             while (!outputDone) {
                 coroutineContext.ensureActive()
                 if (!inputDone) {
@@ -89,13 +114,14 @@ class AudioDecoder @Inject constructor(@ApplicationContext private val context: 
                 val outIndex = codec.dequeueOutputBuffer(info, 10_000)
                 when {
                     outIndex >= 0 -> {
+                        idleRounds = 0
                         val buf = codec.getOutputBuffer(outIndex)
                         if (buf != null && info.size > 0) {
                             buf.position(info.offset)
                             buf.limit(info.offset + info.size)
                             val floats = toFloats(buf, pcmEncoding)
-                            chunks += floats
                             totalFrames += floats.size / maxOf(1, channels)
+                            sink(floats, maxOf(1, channels), sampleRate)
                         }
                         codec.releaseOutputBuffer(outIndex, false)
                         if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) outputDone = true
@@ -103,7 +129,7 @@ class AudioDecoder @Inject constructor(@ApplicationContext private val context: 
                             val p = (info.presentationTimeUs.toDouble() / durationUs).coerceIn(0.0, 1.0)
                             if (p - lastProgress > 0.02) { lastProgress = p; onProgress(p) }
                         }
-                        if (totalFrames >= maxFrames) outputDone = true
+                        if (maxSeconds.isFinite() && totalFrames >= (maxSeconds * sampleRate).toLong()) outputDone = true
                     }
                     outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
                         val f = codec.outputFormat
@@ -111,16 +137,16 @@ class AudioDecoder @Inject constructor(@ApplicationContext private val context: 
                         sampleRate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE)
                         if (f.containsKey(MediaFormat.KEY_PCM_ENCODING)) pcmEncoding = f.getInteger(MediaFormat.KEY_PCM_ENCODING)
                     }
+                    else -> {
+                        // A decoder that never produces output after EOS: give up instead of spinning forever.
+                        if (inputDone && ++idleRounds > 500) outputDone = true
+                    }
                 }
             }
-            val total = chunks.sumOf { it.size }
-            val pcm = FloatArray(total)
-            var pos = 0
-            for (c in chunks) { System.arraycopy(c, 0, pcm, pos, c.size); pos += c.size }
-            return Decoded(pcm, maxOf(1, channels), sampleRate)
+            return totalFrames > 0
         } catch (e: Exception) {
             if (e is kotlinx.coroutines.CancellationException) throw e
-            return null
+            return false
         } finally {
             runCatching { codec?.stop() }
             runCatching { codec?.release() }
@@ -140,51 +166,6 @@ class AudioDecoder @Inject constructor(@ApplicationContext private val context: 
                 val sb = bb.asShortBuffer()
                 FloatArray(sb.remaining()) { sb.get() / 32768f }
             }
-        }
-    }
-
-    companion object {
-        fun downmix(pcm: FloatArray, channels: Int): FloatArray {
-            if (channels <= 1) return pcm
-            val frames = pcm.size / channels
-            val out = FloatArray(frames)
-            for (i in 0 until frames) {
-                var s = 0f
-                for (c in 0 until channels) s += pcm[i * channels + c]
-                out[i] = s / channels
-            }
-            return out
-        }
-
-        /** Linear interpolation resampler; after a 4-tap box average when decimating heavily, which is enough for level and speech features. */
-        fun resample(input: FloatArray, from: Int, to: Int): FloatArray {
-            if (from == to || input.isEmpty()) return input
-            var src = input
-            var rate = from
-            if (from > to * 2) {
-                val factor = from / to
-                val n = input.size / factor
-                val boxed = FloatArray(n)
-                for (i in 0 until n) {
-                    var s = 0f
-                    for (k in 0 until factor) s += input[i * factor + k]
-                    boxed[i] = s / factor
-                }
-                src = boxed
-                rate = from / factor
-                if (rate == to) return boxed
-            }
-            val outLen = (src.size.toLong() * to / rate).toInt()
-            val out = FloatArray(outLen)
-            val ratio = rate.toDouble() / to
-            for (i in 0 until outLen) {
-                val pos = i * ratio
-                val i0 = pos.toInt()
-                val i1 = minOf(src.size - 1, i0 + 1)
-                val frac = (pos - i0).toFloat()
-                out[i] = src[minOf(i0, src.size - 1)] * (1 - frac) + src[i1] * frac
-            }
-            return out
         }
     }
 }
