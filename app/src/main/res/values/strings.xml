@@ -1,0 +1,148 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Meera Edits</string>
+
+    <!-- Home -->
+    <string name="home_title">Meera Edits</string>
+    <string name="home_empty_title">No projects yet</string>
+    <string name="home_empty_body">Pick a folder of clips or a few videos. Meera puts them in the order they were shot, picks the best moments and renders a film, a Reel, a square post and a 4:5 post. Nothing leaves this phone.</string>
+    <string name="home_new_project">New project</string>
+    <string name="home_pick_folder">Pick a folder</string>
+    <string name="home_pick_videos">Pick videos</string>
+    <string name="home_delete">Delete project</string>
+    <string name="home_delete_confirm">Delete this project? The exported videos in your gallery stay.</string>
+    <string name="home_self_test">Self-test</string>
+    <string name="home_about">About</string>
+    <string name="home_project_clips">%1$d clips · %2$s</string>
+    <string name="home_privacy_line">Offline. No internet permission. Nothing is uploaded.</string>
+
+    <!-- Stages -->
+    <string name="stage_new">Not started</string>
+    <string name="stage_analysing">Analysing</string>
+    <string name="stage_review">Ready to review</string>
+    <string name="stage_rendering">Rendering</string>
+    <string name="stage_done">Done</string>
+    <string name="stage_failed">Failed</string>
+    <string name="stage_cancelled">Stopped</string>
+
+    <!-- Brief -->
+    <string name="brief_title">What should this become?</string>
+    <string name="brief_clips_found">%1$d clips, %2$s of footage</string>
+    <string name="brief_length">Length</string>
+    <string name="brief_length_auto">Auto</string>
+    <string name="brief_length_1">1 min</string>
+    <string name="brief_length_2">2 min</string>
+    <string name="brief_length_5">5 min</string>
+    <string name="brief_length_full">Full journey</string>
+    <string name="brief_style">Selection</string>
+    <string name="brief_style_best">Best moments</string>
+    <string name="brief_style_best_help">The moments a viewer most wants, within the length, spread across your clips.</string>
+    <string name="brief_style_journey">Journey</string>
+    <string name="brief_style_journey_help">Every clip represented, in shooting order.</string>
+    <string name="brief_outputs">Outputs</string>
+    <string name="brief_output_film">Full film</string>
+    <string name="brief_output_reel">Reel (9:16)</string>
+    <string name="brief_output_square">Square post (1:1)</string>
+    <string name="brief_output_tall">Portrait post (4:5)</string>
+    <string name="brief_music">Music</string>
+    <string name="brief_music_generated">Made on the phone</string>
+    <string name="brief_music_song">My song</string>
+    <string name="brief_music_none">None</string>
+    <string name="brief_music_pick">Choose a song</string>
+    <string name="brief_music_picked">Song chosen</string>
+    <string name="brief_music_duck">Quieter when someone speaks</string>
+    <string name="brief_fit">Clips of a different shape</string>
+    <string name="brief_fit_fill">Fill the frame</string>
+    <string name="brief_fit_blur">Blurred bars</string>
+    <string name="brief_captions_off">Captions: coming in a later version</string>
+    <string name="brief_start">Analyse clips</string>
+    <string name="brief_name_hint">Project name</string>
+
+    <!-- Analysis -->
+    <string name="analysis_title">Looking through your clips</string>
+    <string name="analysis_progress">%1$d of %2$d clips</string>
+    <string name="analysis_current">Now: %1$s</string>
+    <string name="analysis_hint">You can lock the screen. Meera carries on and picks up again after a stop.</string>
+    <string name="analysis_stop">Stop</string>
+    <string name="analysis_review">Review the cut</string>
+    <string name="analysis_failed">Analysis failed: %1$s</string>
+    <string name="analysis_resume">Resume</string>
+
+    <!-- Review -->
+    <string name="review_title">Review the cut</string>
+    <string name="review_total">%1$d clips · %2$s</string>
+    <string name="review_render">Render</string>
+    <string name="review_undo">Undo</string>
+    <string name="review_redo">Redo</string>
+    <string name="review_skipped">Skipped clips (%1$d)</string>
+    <string name="review_add_back">Add back</string>
+    <string name="review_why_not">Why not this one?</string>
+    <string name="review_remove">Remove</string>
+    <string name="review_trim">Trim</string>
+    <string name="review_in_out">In %1$s · Out %2$s · %3$s</string>
+    <string name="review_apply">Apply</string>
+    <string name="review_cancel">Cancel</string>
+    <string name="review_empty">Nothing is kept. Add a clip back to render.</string>
+    <string name="review_drag_hint">Hold and drag the handle to reorder</string>
+    <string name="review_too_close">Too close to call: both clips rank almost the same.</string>
+    <string name="review_lost_on">%1$s lost mainly on %2$s.</string>
+    <string name="review_beat">beat it</string>
+    <string name="compare_picture">Picture quality</string>
+    <string name="compare_sound">Sound</string>
+    <string name="compare_movement">Movement</string>
+    <string name="compare_appeal">Overall appeal</string>
+    <string name="compare_kept">Kept</string>
+    <string name="compare_skipped">Skipped</string>
+
+    <string name="bucket_strong">strong</string>
+    <string name="bucket_good">good</string>
+    <string name="bucket_uncertain">uncertain</string>
+
+    <!-- Render -->
+    <string name="render_title">Rendering</string>
+    <string name="render_variant">%1$s · %2$d%%</string>
+    <string name="render_queue">%1$d of %2$d outputs done</string>
+    <string name="render_stop">Stop</string>
+    <string name="render_failed">Render failed: %1$s</string>
+    <string name="render_hint">Kept in the foreground with a notification; the phone can sleep.</string>
+    <string name="variant_film">Full film</string>
+    <string name="variant_reel">Reel 9:16</string>
+    <string name="variant_square">Square 1:1</string>
+    <string name="variant_tall">Portrait 4:5</string>
+
+    <!-- Done -->
+    <string name="done_title">Your videos are ready</string>
+    <string name="done_saved">Saved to Movies/Meera Edits</string>
+    <string name="done_share">Share</string>
+    <string name="done_open">Open</string>
+    <string name="done_rerender">Render again</string>
+    <string name="done_back_review">Back to review</string>
+    <string name="done_verified">Checked: %1$s, video + audio</string>
+    <string name="done_unverified">Could not verify this file</string>
+    <string name="done_home">Home</string>
+
+    <!-- Notifications -->
+    <string name="notif_channel_progress">Editing progress</string>
+    <string name="notif_channel_progress_desc">Shows analysis and render progress while Meera Edits works in the background.</string>
+    <string name="notif_channel_results">Results</string>
+    <string name="notif_channel_results_desc">Tells you when an edit is ready or stopped.</string>
+    <string name="notif_preparing">Preparing</string>
+    <string name="notif_done_title">Your videos are ready</string>
+    <string name="notif_done_text">Open Meera Edits to share them.</string>
+    <string name="notif_paused_title">Paused by Android</string>
+    <string name="notif_paused_text">Open Meera Edits to carry on where it stopped.</string>
+    <string name="notif_failed_title">Something went wrong</string>
+    <string name="action_cancel">Cancel</string>
+
+    <!-- Self-test -->
+    <string name="selftest_title">Self-test</string>
+    <string name="selftest_body">Runs the offline engine on this phone: makes a 10-second generated music clip, encodes it to AAC, renders a short colour test video with Media3 and checks the file plays. Nothing leaves the phone.</string>
+    <string name="selftest_run">Run self-test</string>
+    <string name="selftest_running">Running…</string>
+
+    <!-- Misc -->
+    <string name="about_body">Meera Edits %1$s. A fully offline automatic video editor. It has no internet permission; your clips, music and projects never leave this phone. Exports go to Movies/Meera Edits.</string>
+    <string name="error_no_videos">No video files were found in that selection.</string>
+    <string name="ok">OK</string>
+    <string name="back">Back</string>
+</resources>
