@@ -102,3 +102,7 @@ bed, encodes it to AAC with MediaCodec, renders a test video with Media3, render
 items into a 9:16 frame mixed with the music, renders the blurred-bars path, and verifies
 each file with MediaMetadataRetriever. Then try a folder of 4-10 short clips with every output
 on, lock the screen during analysis and render, and check `Movies/Meera Edits`.
+
+## Licence
+
+Meera Ventures' own code is under the MIT License (see LICENSE). Libraries it uses keep their own licences.
